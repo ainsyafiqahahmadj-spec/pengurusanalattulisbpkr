@@ -1,140 +1,165 @@
 <script>
-const FIREBASE_DB_URL = "https://pengurusan-alat-tulis-bpkr-default-rtdb.asia-southeast1.firebasedatabase.app";
-const FIREBASE_NODE = "bpkr_estor_data";
+(function () {
+  const FIREBASE_DB_URL = "https://pengurusan-alat-tulis-bpkr-default-rtdb.asia-southeast1.firebasedatabase.app";
+  const FIREBASE_NODE = "bpkr_estor_data";
+  let isSyncing = false;
 
-/**
- * Mengumpul semua data rekod semasa daripada localStorage pelayar
- */
-function collectAllLocalData() {
-  const snapshot = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key) continue;
-    const raw = localStorage.getItem(key);
+  function collectAllLocalData() {
+    const snapshot = {};
     try {
-      snapshot[key] = JSON.parse(raw);
-    } catch {
-      snapshot[key] = raw;
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        const raw = localStorage.getItem(key);
+        try {
+          snapshot[key] = JSON.parse(raw);
+        } catch {
+          snapshot[key] = raw;
+        }
+      }
+    } catch (e) {
+      console.warn("Gagal baca localStorage:", e);
+    }
+    return snapshot;
+  }
+
+  function refreshActiveViews() {
+    try {
+      if (typeof historyBTB === "function") historyBTB();
+      if (typeof stockList === "function") stockList();
+      if (typeof list11 === "function") list11();
+      if (typeof renderReport === "function") renderReport();
+      if (typeof renderPS4 === "function") renderPS4();
+      if (typeof renderPS5 === "function") renderPS5();
+    } catch (e) {
+      console.warn("Ralat kemaskini paparan:", e);
     }
   }
-  return snapshot;
-}
 
-/**
- * Menyimpan data dashboard ke Firebase Realtime Database
- */
-async function saveDashboardToFirebase(statusMessageEl) {
-  try {
-    if (statusMessageEl) {
-      statusMessageEl.textContent = "Menyimpan data ke Firebase...";
+  window.saveDashboardToFirebase = async function (statusMessageEl) {
+    if (isSyncing) return false;
+    isSyncing = true;
+    try {
+      const targetStatus = statusMessageEl || document.getElementById("backupstatus");
+      if (targetStatus) {
+        targetStatus.textContent = "Menyimpan data ke Firebase...";
+      }
+
+      const records = collectAllLocalData();
+      const payload = {
+        updatedAt: new Date().toISOString(),
+        records: records
+      };
+
+      const res = await fetch(`${FIREBASE_DB_URL}/${FIREBASE_NODE}.json`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        throw new Error("Ralat HTTP " + res.status);
+      }
+
+      if (targetStatus) {
+        targetStatus.textContent = "Data berjaya disimpan ke Firebase Realtime Database.";
+      }
+      return true;
+    } catch (err) {
+      console.error("Firebase save error:", err);
+      const targetStatus = statusMessageEl || document.getElementById("backupstatus");
+      if (targetStatus) {
+        targetStatus.textContent = "Gagal simpan ke Firebase (" + err.message + "). Rekod masih tersimpan dalam pelayar.";
+      }
+      return false;
+    } finally {
+      isSyncing = false;
     }
+  };
 
-    const payload = {
-      updatedAt: new Date().toISOString(),
-      records: collectAllLocalData()
-    };
+  window.loadDashboardFromFirebase = async function (statusMessageEl) {
+    try {
+      const res = await fetch(`${FIREBASE_DB_URL}/${FIREBASE_NODE}.json`);
+      if (!res.ok) {
+        throw new Error("Ralat HTTP " + res.status);
+      }
 
-    const res = await fetch(`${FIREBASE_DB_URL}/${FIREBASE_NODE}.json`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+      const data = await res.json();
+      if (!data || !data.records || typeof data.records !== "object") {
+        return false;
+      }
+
+      const keys = Object.keys(data.records);
+      if (keys.length === 0) return false;
+
+      keys.forEach((key) => {
+        const val = data.records[key];
+        localStorage.setItem(key, typeof val === "string" ? val : JSON.stringify(val));
+      });
+
+      refreshActiveViews();
+
+      const targetStatus = statusMessageEl || document.getElementById("backupstatus");
+      if (targetStatus) {
+        targetStatus.textContent = "Rekod disegerakkan dari Firebase (Kemaskini: " + (data.updatedAt || "terkini") + ").";
+      }
+      return true;
+    } catch (err) {
+      console.warn("Firebase load skipped/failed:", err);
+      return false;
+    }
+  };
+
+  function injectManualFirebaseButton() {
+    const backupBtn = document.querySelector('#datapage button[onclick*="exportBackup"]');
+    if (!backupBtn || document.getElementById("firebaseSaveBtn")) return;
+
+    const syncBtn = document.createElement("button");
+    syncBtn.id = "firebaseSaveBtn";
+    syncBtn.type = "button";
+    syncBtn.textContent = "Simpan ke Firebase";
+    syncBtn.style.marginLeft = "8px";
+    syncBtn.addEventListener("click", function () {
+      window.saveDashboardToFirebase(document.getElementById("backupstatus"));
     });
 
-    if (!res.ok) {
-      throw new Error(`Ralat HTTP ${res.status}`);
-    }
-
-    if (statusMessageEl) {
-      statusMessageEl.textContent = "Data berjaya disimpan ke Firebase Realtime Database.";
-    }
-    return true;
-  } catch (err) {
-    console.error("Firebase save error:", err);
-    if (statusMessageEl) {
-      statusMessageEl.textContent = `Gagal simpan ke Firebase (${err.message}). Rekod masih tersimpan dalam pelayar.`;
-    }
-    return false;
+    backupBtn.insertAdjacentElement("afterend", syncBtn);
   }
-}
 
-/**
- * Memuat data terkini dari Firebase ke localStorage pelayar
- */
-async function loadDashboardFromFirebase(statusMessageEl) {
-  try {
-    const res = await fetch(`${FIREBASE_DB_URL}/${FIREBASE_NODE}.json`);
-    if (!res.ok) {
-      throw new Error(`Ralat HTTP ${res.status}`);
-    }
-
-    const data = await res.json();
-    if (!data || !data.records) return false;
-
-    Object.entries(data.records).forEach(([key, value]) => {
-      localStorage.setItem(
-        key,
-        typeof value === "string" ? value : JSON.stringify(value)
-      );
+  function bindSaveHooks() {
+    ["saveBTB", "save11button", "restorebutton"].forEach((btnId) => {
+      const btn = document.getElementById(btnId);
+      if (btn && !btn.dataset.fbBound) {
+        btn.dataset.fbBound = "1";
+        btn.addEventListener("click", function () {
+          setTimeout(function () {
+            window.saveDashboardToFirebase(document.getElementById("backupstatus"));
+          }, 250);
+        });
+      }
     });
 
-    if (statusMessageEl) {
-      statusMessageEl.textContent = `Rekod disegerakkan dari Firebase (Kemaskini: ${data.updatedAt || "terkini"}).`;
-    }
-    return true;
-  } catch (err) {
-    console.warn("Firebase load skipped/failed:", err);
-    return false;
-  }
-}
-
-/**
- * Tambah butang simpan manual ke Firebase di bahagian Sandaran Data (Pengurusan Data)
- */
-function injectManualFirebaseButton() {
-  const backupBtn = document.querySelector('#datapage button[onclick*="exportBackup"]');
-  if (!backupBtn || document.getElementById("firebaseSaveBtn")) return;
-
-  const syncBtn = document.createElement("button");
-  syncBtn.id = "firebaseSaveBtn";
-  syncBtn.type = "button";
-  syncBtn.textContent = "Simpan ke Firebase";
-  syncBtn.style.marginLeft = "8px";
-  syncBtn.addEventListener("click", () => {
-    const statusBox = document.getElementById("backupstatus");
-    saveDashboardToFirebase(statusBox);
-  });
-
-  backupBtn.insertAdjacentElement("afterend", syncBtn);
-}
-
-// Auto-muat semasa buka dashboard & auto-simpan selepas rekod disimpan/dipulihkan
-document.addEventListener("DOMContentLoaded", async () => {
-  injectManualFirebaseButton();
-
-  const statusBox = document.getElementById("backupstatus");
-  const loaded = await loadDashboardFromFirebase(statusBox);
-
-  if (loaded) {
-    if (typeof historyBTB === "function") historyBTB();
-    if (typeof stockList === "function") stockList();
-    if (typeof list11 === "function") list11();
-    if (typeof renderReport === "function") renderReport();
-  }
-
-  ["saveBTB", "save11button", "restorebutton"].forEach((btnId) => {
-    const btn = document.getElementById(btnId);
-    if (btn) {
-      btn.addEventListener("click", () => {
-        setTimeout(() => saveDashboardToFirebase(statusBox), 200);
+    const saveStockBtn = document.querySelector('#stockform button[onclick*="saveStock"]');
+    if (saveStockBtn && !saveStockBtn.dataset.fbBound) {
+      saveStockBtn.dataset.fbBound = "1";
+      saveStockBtn.addEventListener("click", function () {
+        setTimeout(function () {
+          window.saveDashboardToFirebase(document.getElementById("backupstatus"));
+        }, 250);
       });
     }
-  });
-
-  const saveStockBtn = document.querySelector('#stockform button[onclick*="saveStock"]');
-  if (saveStockBtn) {
-    saveStockBtn.addEventListener("click", () => {
-      setTimeout(() => saveDashboardToFirebase(statusBox), 200);
-    });
   }
-});
+
+  function initFirebaseSync() {
+    injectManualFirebaseButton();
+    bindSaveHooks();
+    window.loadDashboardFromFirebase(document.getElementById("backupstatus"));
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initFirebaseSync);
+  } else {
+    initFirebaseSync();
+  }
+})();
 </script>
